@@ -27,9 +27,12 @@ export function encodePath(path: string): string {
 
 export class GitHub {
   #token: string;
+  #followRedirects: boolean;
 
-  constructor(token: string) {
+  /** `followRedirects: false` turns GitHub's redirect for a renamed or transferred repository into an error. */
+  constructor(token: string, { followRedirects }: { followRedirects: boolean }) {
     this.#token = token;
+    this.#followRedirects = followRedirects;
   }
 
   async request(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
@@ -52,7 +55,7 @@ export class GitHub {
         method,
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
-        redirect: options.redirect ?? 'follow',
+        redirect: options.redirect ?? (this.#followRedirects ? 'follow' : 'manual'),
         // Reads must reflect the latest commit.
         cache: 'no-store',
       });
@@ -60,7 +63,8 @@ export class GitHub {
       throw new GitHubError(`Could not reach GitHub for ${method} ${path}: ${String(error)}`, 0);
     }
 
-    const isExpectedRedirect = options.redirect === 'manual' && response.status >= 300 && response.status < 400;
+    // Log downloads answer 302; any other redirect that was not followed is an error.
+    const isExpectedRedirect = options.redirect === 'manual' && response.status === 302;
     if (response.ok || isExpectedRedirect) return response;
     throw await describeFailure(response, method, path);
   }
@@ -88,7 +92,10 @@ async function describeFailure(response: Response, method: string, path: string)
     if (!(error instanceof SyntaxError)) throw error;
   }
 
+  const moved = 'The repository may have been renamed or transferred; use its current "owner/name".';
   const hints: Record<number, string> = {
+    301: moved,
+    307: moved,
     401: 'GITHUB_TOKEN is invalid or expired.',
     404: 'Check the repository, branch or ref, and path, and that GITHUB_TOKEN can access this repository.',
     409: 'The file or branch changed, or the repository is empty. Read it again before retrying.',

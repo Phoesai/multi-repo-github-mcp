@@ -7,8 +7,8 @@ const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-0
 const FALLBACK_VERSION = '2024-11-05';
 
 const INSTRUCTIONS =
-  'Read, edit and ship code in a fixed set of GitHub repositories. Changes are committed to feature branches ' +
-  'and reach protected branches only through pull requests. CI runs on GitHub Actions.';
+  'Read, edit and ship code in the GitHub repositories this server allows. Changes are committed to feature ' +
+  'branches and reach protected branches only through pull requests. CI runs on GitHub Actions.';
 
 type Id = string | number | null;
 

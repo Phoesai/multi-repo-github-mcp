@@ -1,3 +1,4 @@
+import { resolveRepo } from '../config.ts';
 import { base64Decode, truncateUtf8, utf8DecodeText } from '../encoding.ts';
 import { optionalInteger, optionalString, repoPath, requiredString, textFilePath, ToolError } from '../validate.ts';
 import { assertFile, contentsUrl, getContents } from './files.ts';
@@ -20,6 +21,45 @@ async function readHead(response: Response, limit: number): Promise<Uint8Array> 
   await reader.cancel();
   return out.subarray(0, length);
 }
+
+interface Repository {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  updated_at: string;
+}
+
+const listRepos: Tool = {
+  name: 'list_repos',
+  title: 'List repositories',
+  description:
+    'Lists the repositories of the connected GitHub account that this server may use, most recently updated ' +
+    'first, with visibility and default branch.',
+  access: 'read',
+  accountWide: true,
+  properties: {},
+  required: [],
+  async run(github, _repo, _args, config) {
+    const response = await github.request('GET', '/user/repos', {
+      query: { affiliation: 'owner', per_page: 100, sort: 'updated' },
+    });
+    const owned = (await response.json()) as Repository[];
+    return jsonResult({
+      // Repositories that the other tools would refuse are left out.
+      repositories: owned
+        .filter((item) => resolveRepo(config, item.full_name) !== null)
+        .map((item) => ({
+          full_name: item.full_name,
+          private: item.private,
+          default_branch: item.default_branch,
+          updated_at: item.updated_at,
+        })),
+      ...(response.headers.get('link')?.includes('rel="next"')
+        ? { warning: 'Only the 100 most recently updated repositories were checked.' }
+        : {}),
+    });
+  },
+};
 
 const listFiles: Tool = {
   name: 'list_files',
@@ -190,4 +230,4 @@ const listCommits: Tool = {
   },
 };
 
-export const readTools: Tool[] = [listFiles, readFile, searchCode, listCommits];
+export const readTools: Tool[] = [listRepos, listFiles, readFile, searchCode, listCommits];

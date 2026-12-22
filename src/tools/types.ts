@@ -1,3 +1,4 @@
+import type { Config } from '../config.ts';
 import type { GitHub } from '../github.ts';
 import type { Args } from '../validate.ts';
 
@@ -14,14 +15,16 @@ export interface Tool {
   description: string;
   /** Write tools are annotated as destructive so that clients ask the user to confirm them. */
   access: 'read' | 'write';
-  /** Parameters in addition to `repo`, which every tool requires. */
+  /** Parameters in addition to `repo`, which every tool except account-wide ones requires. */
   properties: Record<string, JsonSchema>;
   required: string[];
   /** The `branch` argument is written to, so it must not be a protected branch. */
   writesBranch?: boolean;
   openWorld?: boolean;
-  /** `repo` has already been checked against ALLOWED_REPOS. */
-  run(github: GitHub, repo: string, args: Args): Promise<ToolResult>;
+  /** Takes no `repo` argument. */
+  accountWide?: boolean;
+  /** `repo` has already been checked against ALLOWED_REPOS; it is "" for account-wide tools. */
+  run(github: GitHub, repo: string, args: Args, config: Config): Promise<ToolResult>;
 }
 
 export function jsonResult(data: unknown): ToolResult {

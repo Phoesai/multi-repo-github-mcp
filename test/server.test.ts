@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, test } from 'node:test';
+import type { Env } from '../src/config.ts';
 import { base64Decode, base64Encode } from '../src/encoding.ts';
 import worker from '../src/index.ts';
 import { logExcerpt } from '../src/tools/actions.ts';
@@ -35,7 +36,7 @@ function send(path: string, init: RequestInit = {}, vars: Record<string, string 
   return worker.fetch(new Request(origin + path, init), vars);
 }
 
-function post(body: unknown, headers: Record<string, string> = {}, vars = env) {
+function post(body: unknown, headers: Record<string, string> = {}, vars: Env = env) {
   return send(
     '/mcp',
     {
@@ -47,26 +48,26 @@ function post(body: unknown, headers: Record<string, string> = {}, vars = env) {
   );
 }
 
-async function rpc(method: string, params?: unknown) {
-  const response = await post({ jsonrpc: '2.0', id: 1, method, params });
+async function rpc(method: string, params?: unknown, vars: Env = env) {
+  const response = await post({ jsonrpc: '2.0', id: 1, method, params }, {}, vars);
   return (await response.json()) as any;
 }
 
-async function call(name: string, args: Record<string, unknown>) {
-  const message = await rpc('tools/call', { name, arguments: args });
+async function call(name: string, args: Record<string, unknown>, vars: Env = env) {
+  const message = await rpc('tools/call', { name, arguments: args }, vars);
   assert.ok(message.result, JSON.stringify(message));
   const { content, isError = false } = message.result;
   return { isError, content, text: content.map((c: any) => c.text).join('\n') as string };
 }
 
-async function ok(name: string, args: Record<string, unknown>) {
-  const result = await call(name, args);
+async function ok(name: string, args: Record<string, unknown>, vars: Env = env) {
+  const result = await call(name, args, vars);
   assert.equal(result.isError, false, result.text);
   return JSON.parse(result.content[0].text);
 }
 
-async function fails(name: string, args: Record<string, unknown>, pattern: RegExp) {
-  const result = await call(name, args);
+async function fails(name: string, args: Record<string, unknown>, pattern: RegExp, vars: Env = env) {
+  const result = await call(name, args, vars);
   assert.equal(result.isError, true, result.text);
   assert.match(result.text, pattern);
 }
@@ -155,14 +156,18 @@ describe('transport and auth', () => {
       tools.map((tool: any) => tool.name).sort(),
       [
         'create_branch', 'create_pull_request', 'delete_file', 'edit_file', 'get_workflow_job_logs', 'list_commits',
-        'list_files', 'list_pull_requests', 'list_workflow_runs', 'read_file', 'search_code', 'trigger_ci_workflow',
-        'write_file', 'write_files',
+        'list_files', 'list_pull_requests', 'list_repos', 'list_workflow_runs', 'read_file', 'search_code',
+        'trigger_ci_workflow', 'write_file', 'write_files',
       ],
     );
     for (const tool of tools) {
       assert.match(tool.name, /^[a-z]+(_[a-z]+)+$/);
-      assert.deepEqual(tool.inputSchema.properties.repo.enum, [REPO, 'octo/web']);
-      assert.ok(tool.inputSchema.required.includes('repo'));
+      if (tool.name === 'list_repos') {
+        assert.deepEqual(tool.inputSchema, { type: 'object', properties: {}, required: [], additionalProperties: false });
+      } else {
+        assert.deepEqual(tool.inputSchema.properties.repo.enum, [REPO, 'octo/web']);
+        assert.ok(tool.inputSchema.required.includes('repo'));
+      }
       assert.equal(typeof tool.annotations.readOnlyHint, 'boolean');
       assert.equal(tool.annotations.destructiveHint, !tool.annotations.readOnlyHint);
     }
@@ -174,19 +179,20 @@ describe('transport and auth', () => {
       }),
       { MCP_AUTH_TOKEN: env.MCP_AUTH_TOKEN },
     );
-    assert.equal(((await defaults.json()) as any).result.tools[0].inputSchema.properties.repo.enum.length, 5);
+    const defaultTools = ((await defaults.json()) as any).result.tools;
+    assert.equal(defaultTools.find((tool: any) => tool.name === 'read_file').inputSchema.properties.repo.enum.length, 5);
   });
 });
 
-describe('guard rails', () => {
-  const writes: [string, Record<string, unknown>][] = [
-    ['write_file', { path: 'a.txt', content: 'x', message: 'm' }],
-    ['write_files', { files: [{ path: 'a.txt', content: 'x' }], message: 'm' }],
-    ['edit_file', { path: 'README.md', search: 'App', replace: 'x', message: 'm' }],
-    ['delete_file', { path: 'README.md', message: 'm' }],
-    ['create_branch', {}],
-  ];
+const writes: [string, Record<string, unknown>][] = [
+  ['write_file', { path: 'a.txt', content: 'x', message: 'm' }],
+  ['write_files', { files: [{ path: 'a.txt', content: 'x' }], message: 'm' }],
+  ['edit_file', { path: 'README.md', search: 'App', replace: 'x', message: 'm' }],
+  ['delete_file', { path: 'README.md', message: 'm' }],
+  ['create_branch', {}],
+];
 
+describe('guard rails', () => {
   test('no write reaches a protected branch, under any spelling', async () => {
     for (const [name, args] of writes) {
       for (const target of ['main', 'master', 'MAIN', 'Master', 'refs/heads/main', 'heads/main', 'HEAD', ' main', 'main ']) {
@@ -235,6 +241,116 @@ describe('guard rails', () => {
     await fails('list_files', { repo: REPO, path: '../' }, /\.\./);
     await fails('read_file', { repo: REPO, path: 'README.md', branch: 'main' }, /Unknown argument\(s\) branch/);
     assert.equal(github.requests.length, 0);
+  });
+});
+
+describe('ALLOWED_REPOS = "*"', () => {
+  const wildcard = { ...env, ALLOWED_REPOS: '*' };
+
+  beforeEach(() => {
+    github.repos.set('Phoesai/app', new FakeRepo({ 'README.md': '# Mine\n' }));
+  });
+
+  test('allows every repository of the owner, case-insensitively', async () => {
+    for (const target of ['Phoesai/app', 'phoesai/app', 'PHOESAI/APP']) {
+      const result = await call('read_file', { repo: target, path: 'README.md' }, wildcard);
+      assert.equal(result.content[1].text, '# Mine\n', target);
+      assert.match(github.requests.at(-1)!.url, /\/repos\/Phoesai\//);
+    }
+    await ok('create_branch', { repo: 'Phoesai/app', branch }, wildcard);
+    await ok('write_file', { repo: 'phoesai/app', branch, path: 'a.txt', content: 'x', message: 'm' }, wildcard);
+    assert.equal(github.repos.get('Phoesai/app')!.read(branch, 'a.txt'), 'x');
+  });
+
+  test('refuses other owners and names that could escape the URL, before calling GitHub', async () => {
+    for (const target of [
+      'octo/app', 'evil/app', 'Phoesai-evil/app', 'Phoesai.evil/app', 'xPhoesai/app', 'Phoes\u0430i/app', 'Phoesai',
+      'Phoesai/', '/Phoesai/app', 'Phoesai/.', 'Phoesai/..', 'Phoesai/../octo/app', 'Phoesai/app/../../octo/app',
+      'Phoesai/app/extra', 'Phoesai/%2e%2e', 'Phoesai/app?ref=x', 'Phoesai/app#x', 'Phoesai/a b',
+    ]) {
+      await fails('read_file', { repo: target, path: 'README.md' }, /not allowed\. Use "owner\/name" with Phoesai/, wildcard);
+      await fails('write_file', { repo: target, branch, path: 'a', content: '', message: 'm' }, /not allowed/, wildcard);
+    }
+    assert.equal(github.requests.length, 0);
+  });
+
+  test('uses ALLOWED_OWNER when set', async () => {
+    const octo = { ...wildcard, ALLOWED_OWNER: 'OCTO' };
+    await ok('read_file', { repo: 'octo/app', path: 'README.md' }, octo);
+    await fails('read_file', { repo: 'Phoesai/app', path: 'README.md' }, /with OCTO as the owner/, octo);
+  });
+
+  test('keeps protected branches protected', async () => {
+    for (const [name, args] of writes) {
+      for (const target of ['main', 'master', 'MAIN']) {
+        await fails(name, { repo: 'Phoesai/app', branch: target, ...args }, /protected/, wildcard);
+      }
+    }
+    assert.equal(github.requests.length, 0);
+  });
+
+  test('describes the owner instead of listing repositories', async () => {
+    const { tools } = (await rpc('tools/list', undefined, wildcard)).result;
+    const repoSchema = tools.find((tool: any) => tool.name === 'write_file').inputSchema.properties.repo;
+    assert.equal(repoSchema.enum, undefined);
+    assert.match(repoSchema.description, /owned by Phoesai/);
+  });
+
+  test('does not follow a moved repository, whose new owner is unknown', async () => {
+    github.moved.add('Phoesai/old');
+    await fails('read_file', { repo: 'Phoesai/old', path: 'README.md' }, /301.*renamed or transferred/, wildcard);
+    await fails('create_pull_request', { repo: 'Phoesai/old', title: 't', head: branch }, /renamed or transferred/, wildcard);
+    assert.ok(github.requests.length > 0 && github.requests.every((request) => request.redirect === 'manual'));
+
+    // An explicit list names each repository, so redirects are still followed there.
+    github.requests = [];
+    await ok('list_commits', { repo: REPO });
+    assert.deepEqual(github.requests.map((request) => request.redirect), ['follow']);
+  });
+
+  test('rejects a mixed or malformed setting', async () => {
+    const read = { repo: 'Phoesai/app', path: 'README.md' };
+    await fails('read_file', read, /ALLOWED_REPOS must be "\*" or a list/, { ...env, ALLOWED_REPOS: '*,octo/app' });
+    await fails('read_file', read, /ALLOWED_OWNER must be/, { ...wildcard, ALLOWED_OWNER: 'Phoesai/app' });
+    assert.equal(github.requests.length, 0);
+  });
+
+  test('an explicit list ignores ALLOWED_OWNER', async () => {
+    const explicit = { ...env, ALLOWED_OWNER: 'Phoesai' };
+    await ok('read_file', { repo: REPO, path: 'README.md' }, explicit);
+    await fails('read_file', { repo: 'Phoesai/app', path: 'README.md' }, /not in ALLOWED_REPOS/, explicit);
+  });
+});
+
+describe('list_repos', () => {
+  const summary = (full_name: string, extra = {}) => ({
+    full_name,
+    private: true,
+    default_branch: 'main',
+    updated_at: '2026-12-01T00:00:00Z',
+    ...extra,
+  });
+
+  beforeEach(() => {
+    github.userRepos = [summary('Phoesai/web', { stargazers_count: 3 }), summary('Phoesai/app'), summary('someorg/tool')];
+  });
+
+  test('returns the owner\'s repositories with only the four fields', async () => {
+    const result = await ok('list_repos', {}, { ...env, ALLOWED_REPOS: '*' });
+    assert.deepEqual(result, { repositories: [summary('Phoesai/web'), summary('Phoesai/app')] });
+    const url = new URL(github.requests.at(-1)!.url);
+    assert.equal(url.pathname + url.search, '/user/repos?affiliation=owner&per_page=100&sort=updated');
+  });
+
+  test('shows only allowlisted repositories otherwise', async () => {
+    const result = await ok('list_repos', {}, { ...env, ALLOWED_REPOS: 'phoesai/APP' });
+    assert.deepEqual(result.repositories.map((item: any) => item.full_name), ['Phoesai/app']);
+  });
+
+  test('warns when there are more than 100, and takes no arguments', async () => {
+    github.userReposHasMore = true;
+    assert.match((await ok('list_repos', {}, { ...env, ALLOWED_REPOS: '*' })).warning, /100 most recently/);
+    await fails('list_repos', { repo: REPO }, /list_repos takes no arguments/);
   });
 });
 

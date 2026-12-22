@@ -1,3 +1,6 @@
 # Copy to .dev.vars for `npm run dev`. Never commit .dev.vars.
 GITHUB_TOKEN=github_pat_xxx
 MCP_AUTH_TOKEN=generate-with-openssl-rand-hex-32
+# Optional: allow every repository of one owner
+# ALLOWED_REPOS=*
+# ALLOWED_OWNER=Phoesai

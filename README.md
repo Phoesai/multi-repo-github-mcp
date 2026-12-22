@@ -1,7 +1,7 @@
 # multi-repo-github-mcp
 
 A remote [MCP](https://modelcontextprotocol.io) server on Cloudflare Workers that lets an AI assistant read,
-edit and ship code in a fixed list of GitHub repositories. It is stateless (no database) and speaks Streamable
+edit and ship code in the GitHub repositories you allow. It is stateless (no database) and speaks Streamable
 HTTP at `POST /mcp`.
 
 > **Gemini app availability:** Google currently offers custom apps only to users who are 18+, **in the US**,
@@ -11,10 +11,11 @@ HTTP at `POST /mcp`.
 
 ## Tools
 
-Every tool takes a `repo` argument, which must be one of `ALLOWED_REPOS`.
+Every tool except `list_repos` takes a `repo` argument, which `ALLOWED_REPOS` must allow.
 
 | Tool | What it does |
 | --- | --- |
+| `list_repos` | Your allowed repositories, with visibility, default branch and last update |
 | `list_files`, `read_file` | Browse directories and read text files (first 100 KB) |
 | `search_code` | GitHub code search within one repository |
 | `list_commits` | Recent commits of a branch |
@@ -34,7 +35,8 @@ Writing to a protected branch is refused, as is reading or writing binary file t
 ### 1. Create the two secrets
 
 - **`GITHUB_TOKEN`**: a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
-  limited to your allowed repositories, with **Contents**, **Pull requests** and **Actions** set to
+  limited to the repositories the assistant should reach (with `ALLOWED_REPOS = "*"`, choose **All
+  repositories** to cover every one), with **Contents**, **Pull requests** and **Actions** set to
   *Read and write*. Add **Workflows** only if the assistant should edit `.github/workflows` (see
   [Security](#security)).
 - **`MCP_AUTH_TOKEN`**: your own long random password for this server: `openssl rand -hex 32`.
@@ -43,10 +45,21 @@ Writing to a protected branch is refused, as is reading or writing binary file t
 
 | Name | Default | Purpose |
 | --- | --- | --- |
-| `ALLOWED_REPOS` | list in [`src/config.ts`](src/config.ts) | Comma-separated `owner/repo` list |
+| `ALLOWED_REPOS` | list in [`src/config.ts`](src/config.ts) | Comma-separated `owner/repo` list, or `*` |
+| `ALLOWED_OWNER` | `Phoesai` | With `*`, the only owner whose repositories are allowed (any letter case) |
 | `PROTECTED_BRANCHES` | `main,master` | Branches the file tools never write to |
 
-Set these under `[vars]` in `wrangler.toml` or as plain-text variables in the Cloudflare dashboard.
+Set these under `[vars]` in `wrangler.toml` or as plain-text variables in the Cloudflare dashboard. None of
+them is secret. To allow every repository you own:
+
+```toml
+[vars]
+ALLOWED_REPOS = "*"
+ALLOWED_OWNER = "Phoesai"
+```
+
+With `*`, repositories of any other owner are still refused. A renamed or transferred repository has to be
+addressed by its current name, because the server does not follow GitHub's redirects in this mode.
 
 ### 3a. Deploy from your computer
 
@@ -118,15 +131,20 @@ mcp() {
 }
 mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
 mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-# Both of these must be refused:
-mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_file","arguments":{"repo":"OWNER/ALLOWED_REPO","branch":"main","path":"x.txt","content":"x","message":"x"}}}'
-mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_file","arguments":{"repo":"OWNER/OTHER_REPO","branch":"test","path":"x.txt","content":"x","message":"x"}}}'
+mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_repos","arguments":{}}}'
+# Both of these must be refused: a write to main, and another owner's repository.
+mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_file","arguments":{"repo":"OWNER/ALLOWED_REPO","branch":"main","path":"x.txt","content":"x","message":"x"}}}'
+mcp '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"write_file","arguments":{"repo":"someone-else/repo","branch":"test","path":"x.txt","content":"x","message":"x"}}}'
 ```
 
 ## Security
 
 - **Protect `main` on GitHub too** (Settings → Rules → Rulesets, require a pull request). This server refuses to
   write to protected branches, but the GitHub token itself can, and so can code that runs in your CI.
+- **`*` opens every repository of the owner that the token covers**, including this server's own. Protection
+  goes by branch name, so add any default branch that is not `main` or `master` to `PROTECTED_BRANCHES`. If you
+  use Workers Builds, turn off **Enable Preview Builds** (Settings → Build → Branch control), so that Cloudflare
+  never builds a branch that the assistant wrote.
 - **Leave out the Workflows permission** unless you need it. With it, a model that was tricked could change a
   workflow on a branch, run it and reach your Actions secrets.
 - **Treat repository content as untrusted.** Code, issues and logs can contain text aimed at the model. Read
@@ -137,6 +155,7 @@ mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"write_file"
 
 ## Limits
 
+- `list_repos` looks at your 100 most recently updated repositories.
 - `edit_file` handles files up to 2 MB.
 - `search_code` covers only the default branch and files under 384 KB (about 10 searches a minute).
 - At most 5 failed jobs have their logs returned per run.

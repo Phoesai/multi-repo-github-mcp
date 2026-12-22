@@ -1,0 +1,15 @@
+# Cloudflare Workers configuration. `name` must match the Worker connected in the dashboard.
+name = "multi-repo-github-mcp"
+main = "src/index.ts"
+compatibility_date = "2026-12-15"
+# Keep plain-text variables set in the dashboard when a Git push redeploys.
+keep_vars = true
+
+# Secrets (set once, never committed):
+#   npx wrangler secret put GITHUB_TOKEN
+#   npx wrangler secret put MCP_AUTH_TOKEN
+# Optional overrides; defaults are in src/config.ts:
+#   ALLOWED_REPOS, PROTECTED_BRANCHES
+
+[observability]
+enabled = true

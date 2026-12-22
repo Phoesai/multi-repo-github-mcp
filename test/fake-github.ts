@@ -96,7 +96,11 @@ const notFound = () => json({ message: 'Not Found' }, 404);
 
 export class FakeGitHub {
   repos = new Map<string, FakeRepo>();
-  requests: { method: string; url: string; authorization: string | null }[] = [];
+  requests: { method: string; url: string; authorization: string | null; redirect: string }[] = [];
+  /** Names that were renamed or transferred: GitHub redirects requests for them. */
+  moved = new Set<string>();
+  userRepos: Record<string, unknown>[] = [];
+  userReposHasMore = false;
   token: string;
 
   constructor(token: string) {
@@ -106,7 +110,7 @@ export class FakeGitHub {
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const authorization = request.headers.get('authorization');
-    this.requests.push({ method: request.method, url: request.url, authorization });
+    this.requests.push({ method: request.method, url: request.url, authorization, redirect: request.redirect });
 
     if (url.host === 'logs.example.test') {
       const [, repoName, jobId] = /^\/(.+)\/(\d+)$/.exec(url.pathname)!;
@@ -118,9 +122,18 @@ export class FakeGitHub {
 
     const body = request.method === 'GET' ? undefined : ((await request.json().catch(() => undefined)) as any);
     if (url.pathname === '/search/code') return this.search(url.searchParams.get('q')!);
+    if (url.pathname === '/user/repos') {
+      const next = '<https://api.github.com/user/repos?page=2>; rel="next"';
+      return new Response(JSON.stringify(this.userRepos), { headers: this.userReposHasMore ? { Link: next } : {} });
+    }
 
     const match = /^\/repos\/([^/]+\/[^/]+)\/(.*)$/.exec(url.pathname);
-    const repo = match && this.repos.get(match[1]!);
+    if (match && this.moved.has(match[1]!)) {
+      const headers = { Location: `https://api.github.com/repositories/1/${match[2]}` };
+      return new Response(JSON.stringify({ message: 'Moved Permanently' }), { status: 301, headers });
+    }
+    // Like GitHub, owner and repository names are case-insensitive.
+    const repo = match && [...this.repos].find(([name]) => name.toLowerCase() === match[1]!.toLowerCase())?.[1];
     if (!repo) return notFound();
     const route = `${request.method} ${decodeURIComponent(match![2]!)}`;
     const accept = request.headers.get('accept') ?? '';
